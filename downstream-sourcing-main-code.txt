@@ -1,0 +1,1706 @@
+package com.ge.fpt.oscar.downstream.sourcing.controller.main;
+
+import com.ge.fpt.oscar.downstream.sourcing.aspect.AllowAccess;
+import com.ge.fpt.oscar.downstream.sourcing.client.POClient;
+import com.ge.fpt.oscar.downstream.sourcing.client.UAAClient;
+import com.ge.fpt.oscar.downstream.sourcing.common.constants.ApiUrl;
+import com.ge.fpt.oscar.downstream.sourcing.common.constants.Constants;
+import com.ge.fpt.oscar.downstream.sourcing.common.dto.auth.ParticipantUserDto;
+import com.ge.fpt.oscar.downstream.sourcing.common.dto.auth.UserDto;
+import com.ge.fpt.oscar.downstream.sourcing.common.dto.user.DeletionDto;
+import com.ge.fpt.oscar.downstream.sourcing.common.dto.user.ParticipantViewDto;
+import com.ge.fpt.oscar.downstream.sourcing.common.dto.user.UserDetailsDto;
+import com.ge.fpt.oscar.downstream.sourcing.common.dto.user.UserFilter;
+import com.ge.fpt.oscar.downstream.sourcing.common.entity.user.UserMain;
+import com.ge.fpt.oscar.downstream.sourcing.common.enums.DeleteState;
+import com.ge.fpt.oscar.downstream.sourcing.common.enums.UserTypeCode;
+import com.ge.fpt.oscar.downstream.sourcing.exception.RSSException;
+import com.ge.fpt.oscar.downstream.sourcing.repository.user.UserMainRepository;
+import com.ge.fpt.oscar.downstream.sourcing.service.user.UserExportingService;
+import com.ge.fpt.oscar.downstream.sourcing.service.user.UserServiceImpl;
+import com.google.gson.Gson;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletResponse;
+import lombok.RequiredArgsConstructor;
+import org.apache.log4j.Logger;
+import org.json.JSONException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+@RequiredArgsConstructor
+@RestController
+@RequestMapping(ApiUrl.USER_SERVICE)
+@Tag(name = Constants.TAG_USER_SERVICE)
+public class UserController {
+
+    private static final Logger logger = Logger.getLogger(UserController.class);
+    private static final String SUPPLIER_CSV_FILENAME = "Supplier_User.csv";
+
+    private final UserServiceImpl userService;
+    private final UserExportingService userExportingService;
+    private final UserMainRepository userMainRepository;
+    private final UAAClient uaaclient;
+    private final POClient poClient;
+
+    @GetMapping("/alluser")
+    @AllowAccess(toUserTypes = {UserTypeCode.MANAGER, UserTypeCode.MANAGER_GENERAL})
+    public Page<UserDto> listAllUser(UserFilter filter) {
+        try {
+            return userService.searchUser(filter);
+        } catch (Exception e) {
+            logger.error("Failed to list all users: " + e.getMessage(), e);
+            return new PageImpl<>(Collections.emptyList());
+        }
+    }
+
+    @GetMapping("/participant/find/all")
+    @AllowAccess(toUserTypes = {UserTypeCode.MANAGER, UserTypeCode.MANAGER_GENERAL})
+    public Page<ParticipantViewDto> findByState(UserFilter param) {
+        try {
+            return userService.searchUserSupplier(param);
+        } catch (Exception e) {
+            logger.error("Failed to find participants: " + e.getMessage(), e);
+            return new PageImpl<>(Collections.emptyList());
+        }
+    }
+
+    @PostMapping("/participant/create")
+    public ResponseEntity<Map<Object, Object>> createParticipant(@RequestBody final ParticipantUserDto dto) throws RSSException {
+        userService.createParticipant(dto);
+        return ResponseEntity.ok(Collections.singletonMap("msg", "Create successfully"));
+    }
+
+    @GetMapping("/export")
+    @AllowAccess(toUserTypes = {UserTypeCode.MANAGER, UserTypeCode.MANAGER_GENERAL})
+    public void exportFile(HttpServletResponse response) throws RSSException {
+        List<UserDto> allUsers = userService.viewUserList();
+        File file = new File("Users.xls");
+        try {
+            userExportingService.generateExcel(allUsers);
+            response.setHeader("Content-Disposition", "attachment; filename=Users.xls");
+            response.setContentType("application/vnd.ms-excel");
+            response.setContentLengthLong(file.length());
+            try (InputStream inputStream = Files.newInputStream(file.toPath());
+                 OutputStream out = response.getOutputStream()) {
+                byte[] buffer = new byte[8192];
+                int bytesRead;
+                while ((bytesRead = inputStream.read(buffer)) != -1) {
+                    out.write(buffer, 0, bytesRead);
+                }
+                out.flush();
+            }
+        } catch (IOException e) {
+            throw new RSSException("Could not export file", e);
+        } finally {
+            try {
+                Files.deleteIfExists(file.toPath());
+            } catch (IOException e) {
+                logger.warn("Could not delete temp export file: " + e.getMessage());
+            }
+        }
+    }
+
+    @GetMapping("/participant/export")
+    @AllowAccess(toUserTypes = {UserTypeCode.MANAGER, UserTypeCode.MANAGER_GENERAL})
+    public ResponseEntity<byte[]> exportListSupplier() throws RSSException {
+        return buildCsvResponse(userService.findListSupplier());
+    }
+
+    @PostMapping("/participant/export")
+    @AllowAccess(toUserTypes = {UserTypeCode.MANAGER, UserTypeCode.MANAGER_GENERAL})
+    public ResponseEntity<byte[]> exportListSupplier(@RequestBody UserFilter param) throws RSSException {
+        return buildCsvResponse(userService.findListSupplierWithFilter(param));
+    }
+
+    private ResponseEntity<byte[]> buildCsvResponse(byte[] fileContent) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.add("Content-Disposition", "attachment; filename=" + SUPPLIER_CSV_FILENAME);
+        headers.add("Content-Type", "text/csv");
+        return ResponseEntity.ok().headers(headers).body(fileContent);
+    }
+
+    @PostMapping("/deleteSelected")
+    @AllowAccess(toUserTypes = {UserTypeCode.MANAGER, UserTypeCode.MANAGER_GENERAL})
+    public void deleteUsers(@RequestBody DeletionDto deleteDetails) {
+        for (Long id : deleteDetails.getIdLists()) {
+            UserMain userMain = userMainRepository.getReferenceById(id);
+            userMain.setDeletedBy(deleteDetails.getDeletedBy());
+            userMain.setDeletedDate(deleteDetails.getDeletedDate());
+            userMain.setDelete(DeleteState.DELETED);
+            userMainRepository.save(userMain);
+        }
+    }
+
+    @PostMapping("/getUserDetailsBySsoId")
+    public UserDetailsDto getUserDetailByPost(@RequestBody UserDto userDto) throws RSSException {
+        return uaaclient.getUserDetails(userDto.getSsoId(), userDto.getIsParticipant());
+    }
+
+    @PostMapping("/save/{type}")
+    @AllowAccess(toUserTypes = {UserTypeCode.MANAGER, UserTypeCode.MANAGER_GENERAL})
+    public Map<String, String> save(@RequestBody UserDto userDto, @PathVariable String type) throws RSSException {
+        Map<String, String> response = new HashMap<>();
+        if (type.equalsIgnoreCase("create")) {
+            handleCreate(userDto, response);
+        } else if (type.equalsIgnoreCase("update")) {
+            handleUpdate(userDto, response);
+        }
+        poClient.clearUserSelectionCache(userDto.getSsoId());
+        return response;
+    }
+
+    private void handleCreate(UserDto userDto, Map<String, String> response) throws RSSException {
+        UserDto existing = userService.viewUser(userDto.getSsoId());
+        if (existing == null || existing.getId() == null) {
+            userService.saveUser(userDto);
+            response.put("errMessage", "Success");
+        } else if (Boolean.TRUE.equals(existing.getIsParticipant())) {
+            throw new RSSException("User already exists as an Internal Supplier");
+        } else {
+            response.put("errMessage", "Duplicate data");
+        }
+    }
+
+    private void handleUpdate(UserDto userDto, Map<String, String> response) throws RSSException {
+        UserDto existing = userService.viewUser(userDto.getSsoId());
+        if (existing == null || existing.getId() == null || existing.getId().equals(userDto.getId())) {
+            userService.saveUser(userDto);
+            response.put("errMessage", "Successfully updated");
+        } else if (Boolean.TRUE.equals(existing.getIsParticipant())) {
+            throw new RSSException("User already exists as an Internal Supplier");
+        } else {
+            response.put("errMessage", "Duplicate data");
+        }
+    }
+
+    @PutMapping("/participant/update")
+    public ResponseEntity<Map<Object, Object>> updateParticipant(@RequestBody final ParticipantUserDto dto) {
+        try {
+            userService.update(dto);
+            poClient.clearUserSelectionCache(dto.getSsoId());
+            return ResponseEntity.ok(Collections.singletonMap("msg", "Update successfully"));
+        } catch (RSSException e) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .body(Collections.singletonMap("error", e.getMessage()));
+        }
+    }
+
+    @PostMapping("/user/v2/viewUserBySsoId")
+    public UserDto getUserDetailWithPostV2(@RequestBody UserDto userDto) {
+        return userService.viewUserV2(userDto.getSsoId());
+    }
+
+    @PostMapping("/uploadfile")
+    @AllowAccess(toUserTypes = {UserTypeCode.MANAGER, UserTypeCode.MANAGER_GENERAL})
+    public Map<String, String> uploadFile(@RequestParam("file") MultipartFile file,
+                                          @RequestParam("detail") String detail) throws RSSException {
+        UserMain user = new Gson().fromJson(detail, UserMain.class);
+        String filename = file.getOriginalFilename();
+        String uploadResult = null;
+        if (filename != null) {
+            String extension = filename.substring(filename.lastIndexOf('.') + 1);
+            if (extension.equalsIgnoreCase("xls")) {
+                uploadResult = userService.usersFileUploading(file, user);
+            } else if (extension.equalsIgnoreCase("xlsx")) {
+                uploadResult = userService.usersFileXlsxUploading(file, user);
+            }
+        }
+        return Collections.singletonMap("errMessage", uploadResult);
+    }
+}
+
+
+package com.ge.fpt.oscar.downstream.sourcing.service.user;
+
+import com.ge.fpt.oscar.downstream.sourcing.client.EcatalogsClient;
+import com.ge.fpt.oscar.downstream.sourcing.client.ForecastClient;
+import com.ge.fpt.oscar.downstream.sourcing.client.IndirectSourcingClient;
+import com.ge.fpt.oscar.downstream.sourcing.client.ScorecardClient;
+import com.ge.fpt.oscar.downstream.sourcing.client.SourcingClientCustom;
+import com.ge.fpt.oscar.downstream.sourcing.common.dto.Tuple;
+import com.ge.fpt.oscar.downstream.sourcing.common.dto.auth.CommonUtils;
+import com.ge.fpt.oscar.downstream.sourcing.common.dto.auth.ParticipantUserDto;
+import com.ge.fpt.oscar.downstream.sourcing.common.dto.auth.UserDto;
+import com.ge.fpt.oscar.downstream.sourcing.common.dto.auth.UserTypeFetchResponse;
+import com.ge.fpt.oscar.downstream.sourcing.common.dto.user.ParticipantViewDto;
+import com.ge.fpt.oscar.downstream.sourcing.common.dto.user.SupplierViewDto;
+import com.ge.fpt.oscar.downstream.sourcing.common.dto.user.UserFilter;
+import com.ge.fpt.oscar.downstream.sourcing.common.entity.RssEntity;
+import com.ge.fpt.oscar.downstream.sourcing.common.entity.masterdata.SccSupplier;
+import com.ge.fpt.oscar.downstream.sourcing.common.entity.user.SupplyChainParticipant;
+import com.ge.fpt.oscar.downstream.sourcing.common.entity.user.SupplyChainUserAccess;
+import com.ge.fpt.oscar.downstream.sourcing.common.entity.user.SupplyChainUserAccessMapping;
+import com.ge.fpt.oscar.downstream.sourcing.common.entity.user.UserMain;
+import com.ge.fpt.oscar.downstream.sourcing.common.enums.AppModule;
+import com.ge.fpt.oscar.downstream.sourcing.common.enums.DeleteState;
+import com.ge.fpt.oscar.downstream.sourcing.common.enums.EntityState;
+import com.ge.fpt.oscar.downstream.sourcing.common.enums.SupplyChainRole;
+import com.ge.fpt.oscar.downstream.sourcing.common.enums.UserActivity;
+import com.ge.fpt.oscar.downstream.sourcing.exception.RSSException;
+import com.ge.fpt.oscar.downstream.sourcing.repository.user.SccSupplierRepository;
+import com.ge.fpt.oscar.downstream.sourcing.repository.user.SupplyChainParticipantRepository;
+import com.ge.fpt.oscar.downstream.sourcing.repository.user.SupplyChainUserAccessMappingRepository;
+import com.ge.fpt.oscar.downstream.sourcing.repository.user.SupplyChainUserAccessRepository;
+import com.ge.fpt.oscar.downstream.sourcing.repository.user.UserMainRepository;
+import com.ge.fpt.oscar.downstream.sourcing.utils.CSVUtils;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.Query;
+import lombok.RequiredArgsConstructor;
+import org.apache.commons.lang3.ObjectUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.log4j.Logger;
+import org.apache.poi.hssf.usermodel.HSSFWorkbook;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.CellType;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.aspectj.util.FileUtil;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.CollectionUtils;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.math.BigInteger;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Collectors;
+
+@Service
+@RequiredArgsConstructor
+public class UserServiceImpl {
+
+    final static Logger logger = Logger.getLogger(UserServiceImpl.class);
+    private final UserMainRepository userMainRepository;
+    private final SupplyChainUserAccessMappingRepository supplyChainUserAccessMappingRepository;
+    private final SupplyChainParticipantRepository supplyChainParticipantRepository;
+    private final SupplyChainUserAccessRepository supplyChainUserAccessRepository;
+    private final SccSupplierRepository sccSupplierRepository;
+
+    private final SourcingClientCustom sourcingClientCustom;
+    private final ScorecardClient scorecardClient;
+    private final ForecastClient forecastClient;
+    private final EcatalogsClient ecatalogsClient;
+    private final IndirectSourcingClient indirectSourcingClient;
+
+    private final EntityManager entityManager;
+
+    private static final String TYPE_ALL = "ALL";
+    private static final String TYPE_PURCHASE_ORG = "PURCHASE_ORG";
+    private static final String USER_TYPE = "USER_TYPE";
+    private static final String SOURCING_PLATFORM = "SOURCING_PLATFORM";
+    private static final String EMAIL = "EMAIL";
+    private static final String LAST_NAME = "LAST_NAME";
+    private static final String FIRST_NAME = "FIRST_NAME";
+    private static final String SSO_ID = "SSO_ID";
+    private static final String SUPPLIER_NAME = "SUPPLIER_NAME";
+    private static final String SUPPLIER_SAP_CODE = "SUPPLIER_SAP_CODE";
+    private static final String COMPANY_ID = "COMPANY_ID";
+    private static final String SCC_COMPANY = "SCC_COMPANY";
+    private static final String PURCHASE_ORG_NAME = "PURCHASE_ORG_NAME";
+    private static final String PURCHASE_ORG_ID = "PURCHASE_ORG_ID";
+
+    public void saveUser(UserDto userDto) {
+        UserMain editusermain = null;
+        List<UserMain> userMainListUpdating = userMainRepository.findOneBySsoId(userDto.getSsoId());
+        for (UserMain userMain : userMainListUpdating) {
+            if (userMain.getDelete() == null) {
+                editusermain = userMain;
+            } else if (userMain.getDelete().ordinal() == 0) {
+                editusermain = userMain;
+            }
+        }
+        if (editusermain != null) {
+            editusermain.setSsoId(userDto.getSsoId());
+            editusermain.setUserType(userDto.getUserType());
+            editusermain.setFirstName(userDto.getFirstName());
+            editusermain.setActive(userDto.getActive());
+            editusermain.setLastName(userDto.getLastName());
+            editusermain.setEmailId(userDto.getEmailId());
+            editusermain.setCreatedDate(userDto.getCreatedDate());
+            editusermain.setUpdatedBy(userDto.getUpdatedBy());
+            editusermain.setUpdatedDate(userDto.getUpdatedDate());
+
+
+            editusermain.setCurrency(userDto.getCurrency());
+            editusermain.setPoEmailReceiveList(userDto.getPoEmailReceiveList());
+            editusermain.setIsParticipant(userDto.getIsParticipant());
+            editusermain.setHasSupplyChain(userDto.getHasSCCollaboration());
+            editusermain.setDowntimeAnnouncementSetupFlag(userDto.getDowntimeAnnouncementSetupFlag());
+
+            UserMain usermainwithSSO = userMainRepository.save(editusermain);
+
+            SupplyChainUserAccess scUserAccess = editusermain.getSupplyChainUserAccess();
+            if (scUserAccess != null) {
+                scUserAccess.setCompanyId(userDto.getCompanyId());
+                scUserAccess.setPurchaseOrgId(userDto.getPurchaseOrgId());
+                scUserAccess.setRole(userDto.getSccRole());
+            } else {
+                scUserAccess = new SupplyChainUserAccess();
+                scUserAccess.setUsermain(usermainwithSSO);
+                scUserAccess.setCompanyId(userDto.getCompanyId());
+                scUserAccess.setPurchaseOrgId(userDto.getPurchaseOrgId());
+                scUserAccess.setRole(userDto.getSccRole());
+            }
+            supplyChainUserAccessRepository.save(scUserAccess);
+
+            supplyChainUserAccessMappingRepository.deleteAllBySupplyChainUserAccessId(scUserAccess.getId());
+            if(!org.apache.commons.collections4.CollectionUtils.isEmpty(userDto.getSupplyChainUserAccessMappingList())) {
+                for (SupplyChainUserAccessMapping supplyChainUserAccessMapping: userDto.getSupplyChainUserAccessMappingList()) {
+                    supplyChainUserAccessMapping.setId(null);
+                    supplyChainUserAccessMapping.setSupplyChainUserAccessId(scUserAccess.getId());
+                    supplyChainUserAccessMappingRepository.save(supplyChainUserAccessMapping);
+                }
+            }
+        } else {
+            UserMain usermain = new UserMain();
+            usermain.setSsoId(userDto.getSsoId());
+            usermain.setUserType(userDto.getUserType());
+            usermain.setFirstName(userDto.getFirstName());
+            usermain.setLastName(userDto.getLastName());
+            usermain.setActive(userDto.getActive());
+            usermain.setEmailId(userDto.getEmailId());
+            usermain.setCreatedDate(userDto.getCreatedDate());
+            usermain.setCreatedBy(userDto.getCreatedBy());
+            usermain.setCreatedDate(userDto.getCreatedDate());
+
+            usermain.setCurrency(userDto.getCurrency());
+            usermain.setPoEmailReceiveList(userDto.getPoEmailReceiveList());
+            usermain.setIsParticipant(userDto.getIsParticipant());
+            usermain.setHasSupplyChain(userDto.getHasSCCollaboration());
+            usermain.setDowntimeAnnouncementSetupFlag(userDto.getDowntimeAnnouncementSetupFlag());
+            UserMain userMainWithSSO = userMainRepository.save(usermain);
+            SupplyChainUserAccess scUserAccess = new SupplyChainUserAccess();
+            scUserAccess.setUsermain(userMainWithSSO);
+            scUserAccess.setCompanyId(userDto.getCompanyId());
+            scUserAccess.setPurchaseOrgId(userDto.getPurchaseOrgId());
+            scUserAccess.setRole(userDto.getSccRole());
+
+            supplyChainUserAccessRepository.save(scUserAccess);
+
+            supplyChainUserAccessMappingRepository.deleteAllBySupplyChainUserAccessId(scUserAccess.getId());
+            if(!org.apache.commons.collections4.CollectionUtils.isEmpty(userDto.getSupplyChainUserAccessMappingList())) {
+                for (SupplyChainUserAccessMapping supplyChainUserAccessMapping: userDto.getSupplyChainUserAccessMappingList()) {
+                    supplyChainUserAccessMapping.setId(null);
+                    supplyChainUserAccessMapping.setSupplyChainUserAccessId(scUserAccess.getId());
+                    supplyChainUserAccessMappingRepository.save(supplyChainUserAccessMapping);
+                }
+            }
+        }
+    }
+
+    public Page<UserDto> searchUser(UserFilter params) {
+
+        Pageable pageable = PageRequest.of(params.getPage(), params.getSize());
+
+        String ssoId = CommonUtils.getSsoIdByRequest();
+        if (StringUtils.isBlank(ssoId)) {
+            return new PageImpl<>(new ArrayList<>());
+        }
+
+        UserDto userDetail = this.viewUser(ssoId);
+        if (userDetail == null || StringUtils.isBlank(userDetail.getSsoId())) {
+            return new PageImpl<>(new ArrayList<>());
+        }
+
+        String roleType = TYPE_ALL;
+
+        Tuple<Query, Query> query = buildQuerySearchUser(params, roleType);
+        Query queryCount = query.getLeft();
+        Long total = (Long) queryCount.getSingleResult();
+
+        Query querySelect = query.getRight();
+        querySelect.setFirstResult(params.getPage() * params.getSize());
+        querySelect.setMaxResults(params.getSize());
+        List<UserMain> result = querySelect.getResultList();
+        List<UserDto> userDtiList = toUserDto(result);
+        return new PageImpl<>(userDtiList, pageable, total.longValue());
+    }
+
+    public Page<ParticipantViewDto> searchUserSupplier(UserFilter params) throws RSSException {
+        String ssoId = CommonUtils.getSsoIdByRequest();
+        if (StringUtils.isBlank(ssoId)) {
+            return new PageImpl<>(new ArrayList<>());
+        }
+
+        UserDto userDetail = this.viewUser(ssoId);
+        if (userDetail == null || StringUtils.isBlank(userDetail.getSsoId())) {
+            return new PageImpl<>(new ArrayList<>());
+        }
+
+        if (StringUtils.isNotBlank(userDetail.getSccRole())
+                && !StringUtils.contains(userDetail.getSccRole(), SupplyChainRole.SCC_ADMINISTRATOR.name())
+                && !StringUtils.contains(userDetail.getSccRole(), SupplyChainRole.PURCHASE_ORG_ADMINISTRATOR.name())) {
+            return new PageImpl<>(new ArrayList<>());
+        }
+
+        Tuple<Query, Query> query = buildQuerySearchSupplier(params);
+        Query queryCount = query.getLeft();
+        Long total = (Long) queryCount.getSingleResult();
+
+        Query querySelect = query.getRight();
+        querySelect.setFirstResult(params.getPage() * params.getSize());
+        querySelect.setMaxResults(params.getSize());
+        List<UserMain> result = querySelect.getResultList();
+        List<ParticipantViewDto> userSupplierList = toParticipant(result);
+
+        Pageable pageable = PageRequest.of(params.getPage(), params.getSize());
+        return new PageImpl<>(userSupplierList, pageable, total.longValue());
+    }
+
+    public UserDto viewUser(String ssoId) {
+        UserDto userDetail = new UserDto();
+        List<UserMain> UserViews = userMainRepository.findBySsoIdIgnoreCase(ssoId);
+
+        for (UserMain UserView : UserViews) {
+            if (UserView != null) {
+                if(!ssoId.equals(UserView.getSsoId())) {
+                    UserView.setSsoId(ssoId);
+                    userMainRepository.save(UserView);
+                }
+
+                if (UserView.getDelete() == null) {
+                    userDetail.setFirstName(UserView.getFirstName());
+                    userDetail.setLastName(UserView.getLastName());
+                    userDetail.setEmailId(UserView.getEmailId());
+                    userDetail.setActive(UserView.getActive());
+                    String emailId = UserView.getEmailId();
+                    if (emailId != null) {
+                        int place = emailId.lastIndexOf('@');
+                        String Username = emailId.substring(0, place);
+                        userDetail.setUserName(Username);
+                    }
+                    userDetail.setSsoId(UserView.getSsoId());
+                    userDetail.setId(UserView.getId());
+                    userDetail.setUserType(UserView.getUserType());
+                    userDetail.setIsParticipant(UserView.getIsParticipant());
+                    userDetail.setLastLogin(UserView.getLastLogin());
+                    userDetail.setLastActivity(Objects.nonNull(UserView.getLastActivity()) ? UserView.getLastActivity().getValue() : "N/A");
+
+                    userDetail.setHasSCCollaboration(UserView.getHasSupplyChain());
+                    SupplyChainUserAccess scUserAccess = UserView.getSupplyChainUserAccess();
+                    if (null != scUserAccess) {
+                        userDetail.setCompanyId(scUserAccess.getCompanyId());
+                        userDetail.setPurchaseOrgId(scUserAccess.getPurchaseOrgId());
+                        userDetail.setSccRole(scUserAccess.getRole());
+
+                        List<SupplyChainUserAccessMapping> supplyChainUserAccessMappingList =
+                                supplyChainUserAccessMappingRepository.findAllBySupplyChainUserAccessId(scUserAccess.getId());
+                        userDetail.setSupplyChainUserAccessMappingList(supplyChainUserAccessMappingList);
+                    }
+
+                    if (UserView.getUserType() != null) {
+                        UserTypeFetchResponse userTypeFetchResponse = sourcingClientCustom.getUserTypeById(UserView.getUserType().trim());
+                        if (userTypeFetchResponse != null) {
+                            userDetail.setUserTypeId(userTypeFetchResponse.getId());
+                        }
+                    }
+
+                    userDetail.setDowntimeAnnouncementSetupFlag(UserView.getDowntimeAnnouncementSetupFlag());
+                } else {
+                    if (UserView.getDelete().ordinal() == 0) {
+                        userDetail.setFirstName(UserView.getFirstName());
+                        userDetail.setLastName(UserView.getLastName());
+                        userDetail.setEmailId(UserView.getEmailId());
+                        userDetail.setActive(UserView.getActive());
+                        String emailid = UserView.getEmailId();
+                        if (emailid != null) {
+                            int place = emailid.lastIndexOf('@');
+                            String Username = emailid.substring(0, place);
+                            userDetail.setUserName(Username);
+                        }
+
+                        userDetail.setSsoId(UserView.getSsoId());
+                        userDetail.setId(UserView.getId());
+                        userDetail.setUserType(UserView.getUserType());
+                        userDetail.setIsParticipant(UserView.getIsParticipant());
+                        userDetail.setHasSCCollaboration(UserView.getHasSupplyChain());
+                        SupplyChainUserAccess scUserAccess = UserView.getSupplyChainUserAccess();
+                        if (null != scUserAccess) {
+                            userDetail.setCompanyId(scUserAccess.getCompanyId());
+                            userDetail.setPurchaseOrgId(scUserAccess.getPurchaseOrgId());
+                            userDetail.setSccRole(scUserAccess.getRole());
+                        }
+                        if (UserView.getUserType() != null) {
+                            UserTypeFetchResponse userTypeFetchResponse = sourcingClientCustom.getUserTypeById(UserView.getUserType().trim());
+                            if (userTypeFetchResponse != null) {
+                                userDetail.setUserTypeId(userTypeFetchResponse.getId());
+                            }
+                        }
+
+                        userDetail.setDowntimeAnnouncementSetupFlag(UserView.getDowntimeAnnouncementSetupFlag());
+                    }
+                }
+            }
+        }
+
+        UserFilter userFilter = new UserFilter();
+        userFilter.setSsoId(ssoId);
+        userFilter.setIsActive(Boolean.TRUE);
+        userFilter.setPage(0);
+        userFilter.setSize(1);
+        List<ParticipantViewDto> participantViewDtoList = this.searchUserSuppliers(userFilter);
+        if (participantViewDtoList != null && !participantViewDtoList.isEmpty()) {
+            if (participantViewDtoList.getFirst() != null) {
+                if (!participantViewDtoList.getFirst().getSccSuppliers().isEmpty())
+                    userDetail.setHasAccessToPO(Boolean.TRUE);
+                if (!participantViewDtoList.getFirst().getSuppliers().isEmpty()) {
+                    userDetail.setHasAccessToRFQ(Boolean.TRUE);
+                }
+            }
+        }
+
+        try {
+            Map<String, Boolean> mapAccessScorecard = scorecardClient.getAccess(ssoId);
+            userDetail.setHasAccessToSupplierPerformance(mapAccessScorecard.get("hasAccessToScorecard"));
+
+            Map<String, Boolean> mapAccessForecast = forecastClient.getAccess(ssoId);
+            userDetail.setHasAccessToSupplierRollingForecast(mapAccessForecast.get("hasAccessToForecast"));
+
+            Map<String, Boolean> mapAccessScorecardGA = scorecardClient.getAccessGA(ssoId);
+            userDetail.setHasAccessToSupplierPerformanceGA(mapAccessScorecardGA.get("hasAccessToScorecard"));
+
+            Map<String, Boolean> mapAccessScorecardGSI = scorecardClient.getAccessGSI(ssoId);
+            userDetail.setHasAccessToSupplierPerformanceGSI(mapAccessScorecardGSI.get("hasAccessToScorecard"));
+
+            Map<String, Boolean> mapAccessEcatalogs = ecatalogsClient.getAccess(ssoId);
+            userDetail.setHasAccessToEcatalogs(mapAccessEcatalogs.get("hasAccessToEcatalogs"));
+
+        } catch (RuntimeException e) {
+            logger.error("unexpected error when determine permission on scorecard and forecast: ", e);
+        }
+
+        Map<String, Boolean> mapIndirectSourcing = indirectSourcingClient.getAccess(ssoId);
+        userDetail.setHasAccessToIndirectSourcing(mapIndirectSourcing.get("hasAccessToIndirectSourcing"));
+        return userDetail;
+    }
+
+    private List<UserDto> toUserDto(List<UserMain> userMainList) {
+        List<UserDto> userVOList = new ArrayList<>();
+        if (CollectionUtils.isEmpty(userMainList)) {
+            return userVOList;
+        }
+
+        for (UserMain user : userMainList) {
+            UserDto userDto = new UserDto();
+            userDto.setFirstName(user.getFirstName());
+            userDto.setLastName(user.getLastName());
+            userDto.setEmailId(user.getEmailId());
+            userDto.setActive(user.getActive());
+            String emailId = userDto.getEmailId();
+            if (emailId != null && emailId.contains("@")) {
+                int place = emailId.lastIndexOf('@');
+                String Username = emailId.substring(0, place);
+                userDto.setUserName(Username);
+            }
+            userDto.setCurrency(user.getCurrency());
+            userDto.setSsoId(user.getSsoId());
+            userDto.setId(user.getId());
+            userDto.setUserType(user.getUserType());
+            userDto.setIsParticipant(user.getIsParticipant());
+            userDto.setLastLogin(user.getLastLogin());
+            userDto.setLastActivity(Objects.nonNull(user.getLastActivity()) ? user.getLastActivity().getValue() : "N/A");
+
+            List<Long> userIds = userMainList.stream().map(RssEntity::getId).collect(Collectors.toList());
+            Map<Long, String> userCompanyCodeMapping = userMainRepository.findUserSCCCompanyAccessMapping(userIds).stream()
+                    .collect(Collectors.toMap(objArray -> (Long) objArray[0], objArray -> (String) objArray[1]));
+            userDto.setSccCompany(userCompanyCodeMapping.get(user.getId()));
+
+            userDto.setHasSCCollaboration(user.getHasSupplyChain());
+            SupplyChainUserAccess scUserAccess = user.getSupplyChainUserAccess();
+            if (null != scUserAccess) {
+                userDto.setCompanyId(scUserAccess.getCompanyId());
+                userDto.setPurchaseOrgId(scUserAccess.getPurchaseOrgId());
+                userDto.setSccRole(scUserAccess.getRole());
+
+                List<SupplyChainUserAccessMapping> supplyChainUserAccessMappingList =
+                        supplyChainUserAccessMappingRepository.findAllBySupplyChainUserAccessId(scUserAccess.getId());
+                userDto.setSupplyChainUserAccessMappingList(supplyChainUserAccessMappingList);
+            }
+
+            userDto.setDowntimeAnnouncementSetupFlag(user.getDowntimeAnnouncementSetupFlag());
+            userVOList.add(userDto);
+        }
+        return userVOList;
+    }
+
+    private Tuple<Query, Query> buildQuerySearchUser(UserFilter params, String roleType) {
+        String count = "SELECT COUNT(u.id) FROM (SELECT DISTINCT ON (us.id) us.id ";
+        String select = "SELECT * FROM (SELECT DISTINCT ON (us.id) us.*, ARRAY_TO_STRING(ARRAY_AGG(sc.company_id), ', ') as buyer_company_code ";
+        String from = "FROM downstream_sourcing.usermain as us ";
+        String join = "LEFT JOIN downstream_sourcing.supply_chain_user_access as scus ON us.id = scus.user_id AND (scus.delete is distinct from 1) ";
+        join += "LEFT JOIN downstream_sourcing.supply_chain_user_access_mapping as scusm ON scus.id = scusm.supply_chain_user_access_id AND (scusm.delete is distinct from 1) ";
+        join += "LEFT JOIN company.scc_company sc on scusm.scc_company_id = sc.id ";
+        String where = "WHERE (us.delete is distinct from 1) AND (us.is_participant is distinct from true) ";
+
+        // add condition query with permission
+        Map<String, Long> parameterCompanyIdMap = new HashMap<>();
+        Map<String, String> parameterPurchaseOrgIdsMap = new HashMap<>();
+        if (TYPE_PURCHASE_ORG.equals(roleType)) {
+            where += "AND (";
+            int index = 0;
+            for(SupplyChainUserAccessMapping supplyChainUserAccessMapping: params.getSupplyChainUserAccessMappingList()) {
+                String parameterCompanyId = COMPANY_ID + index;
+                String parameterPurchaseOrgIds = PURCHASE_ORG_ID + index;
+                parameterCompanyIdMap.put(parameterCompanyId, supplyChainUserAccessMapping.getSccCompanyId());
+                parameterPurchaseOrgIdsMap.put(parameterPurchaseOrgIds, supplyChainUserAccessMapping.getSccPurchaseOrganisationIdList());
+                where += " (scusm.scc_company_id = :" + parameterCompanyId
+                        + " and string_to_array(scusm.scc_purchase_organisation_id_list, ',') && string_to_array(:" + parameterPurchaseOrgIds + ", ',')) ";
+                index++;
+                if(index < params.getSupplyChainUserAccessMappingList().size()) {
+                    where += " OR ";
+                }
+            }
+            where += ")";
+        }
+
+        where = appendSsoId(where, params.getSsoId());
+        where = appendFirstName(where, params.getFirstName());
+        where = appendLastName(where, params.getLastName());
+        where = appendActive(where, params.getIsActive());
+        where = appendEmailId(where, params.getEmailId());
+        where = appendUserType(where, params.getUserType());
+        where = appendCompany(where, params.getSccCompany());
+        where += " GROUP BY us.id ) u ";
+        String orderBy = "ORDER BY u.email_id ASC ";
+        Query queryCount = entityManager.createNativeQuery(count + from + join + where);
+        Query querySelect = entityManager.createNativeQuery(select + from + join + where + orderBy, UserMain.class);
+
+        setParameter(queryCount, querySelect, where, SSO_ID, params.getSsoId());
+        setParameter(queryCount, querySelect, where, FIRST_NAME, params.getFirstName());
+        setParameter(queryCount, querySelect, where, LAST_NAME, params.getLastName());
+        setParameter(queryCount, querySelect, where, EMAIL, params.getEmailId());
+        setParameter(queryCount, querySelect, where, USER_TYPE, params.getUserType());
+        setParameter(queryCount, querySelect, where, SCC_COMPANY, params.getSccCompany());
+        for (Map.Entry<String, Long> entry : parameterCompanyIdMap.entrySet()) {
+            setParameter(queryCount, querySelect, where, entry.getKey(), entry.getValue());
+        }
+        for (Map.Entry<String, String> entry : parameterPurchaseOrgIdsMap.entrySet()) {
+            setParameter(queryCount, querySelect, where, entry.getKey(), entry.getValue());
+        }
+
+        return new Tuple<>(queryCount, querySelect);
+    }
+
+    public List<ParticipantViewDto> searchUserSuppliers(UserFilter params) {
+        String ssoId = params.getSsoId();
+        if (StringUtils.isBlank(ssoId)) {
+            return null;
+        }
+
+        Tuple<Query, Query> query = buildQuerySearchSupplier(params);
+        Query querySelect = query.getRight();
+        querySelect.setFirstResult(params.getPage() * params.getSize());
+        querySelect.setMaxResults(params.getSize());
+        List<UserMain> result = querySelect.getResultList();
+        return toParticipant(result);
+    }
+
+    public List<UserDto> viewUserList() {
+        List<UserDto> usersList = new ArrayList<>();
+        List<UserMain> userMainList;
+
+        String ssoId = CommonUtils.getSsoIdByRequest();
+
+        if (StringUtils.isBlank(ssoId)) {
+            return null;
+        }
+
+        UserDto userDetail = this.viewUser(ssoId);
+
+        if (userDetail == null || StringUtils.isBlank(userDetail.getSsoId())) {
+            return null;
+        }
+
+        if (StringUtils.contains(userDetail.getSccRole(), SupplyChainRole.SCC_ADMINISTRATOR.name())) {
+            userMainList = userMainRepository.findAllByOrderByEmailId();
+        } else if (StringUtils.contains(userDetail.getSccRole(), SupplyChainRole.PURCHASE_ORG_ADMINISTRATOR.name())) {
+            List<Long> companyIds = userDetail.getSupplyChainUserAccessMappingList()
+                    .stream().map(SupplyChainUserAccessMapping::getSccCompanyId).collect(Collectors.toList());
+            userMainList = userMainRepository.findAllUserByCompanyId(companyIds);
+        } else {
+            userMainList = new ArrayList<>();
+        }
+
+        if (userMainList != null) {
+            for (UserMain user : userMainList) {
+                if (Boolean.TRUE.equals(user.getIsParticipant())) continue;
+                if (user.getDelete() == null) {
+                    UserDto saveuser = new UserDto();
+                    saveuser.setFirstName(user.getFirstName());
+                    saveuser.setLastName(user.getLastName());
+                    saveuser.setEmailId(user.getEmailId());
+                    saveuser.setActive(user.getActive());
+                    saveuser.setLastLogin(user.getLastLogin());
+                    saveuser.setId(user.getId());
+                    String emailid = saveuser.getEmailId();
+                    if (emailid != null) {
+                        int place = emailid.lastIndexOf('@');
+                        String Username = emailid.substring(0, place);
+                        saveuser.setUserName(Username);
+                    }
+                    saveuser.setSsoId(user.getSsoId());
+                    saveuser.setCurrency(user.getCurrency());
+                    saveuser.setPoEmailReceiveList(user.getPoEmailReceiveList());
+                    saveuser.setId(user.getId());
+                    saveuser.setUserType(user.getUserType());
+                    saveuser.setIsParticipant(user.getIsParticipant());
+                    saveuser.setHasSCCollaboration(user.getHasSupplyChain());
+                    SupplyChainUserAccess scUserAccess = user.getSupplyChainUserAccess();
+                    if (null != scUserAccess) {
+                        saveuser.setCompanyId(scUserAccess.getCompanyId());
+                        saveuser.setPurchaseOrgId(scUserAccess.getPurchaseOrgId());
+                        saveuser.setSccRole(scUserAccess.getRole());
+                    }
+
+                    usersList.add(saveuser);
+                } else {
+                    if (user.getDelete().ordinal() == 0) {
+                        UserDto saveuser = new UserDto();
+                        saveuser.setFirstName(user.getFirstName());
+                        saveuser.setLastName(user.getLastName());
+                        saveuser.setEmailId(user.getEmailId());
+                        saveuser.setActive(user.getActive());
+                        saveuser.setLastLogin(user.getLastLogin());
+                        saveuser.setId(user.getId());
+                        String emailDto = saveuser.getEmailId();
+                        if (emailDto != null) {
+                            int place = emailDto.lastIndexOf('@');
+                            String Username = emailDto.substring(0, place);
+                            saveuser.setUserName(Username);
+                        }
+                        saveuser.setSsoId(user.getSsoId());
+                        saveuser.setCurrency(user.getCurrency());
+                        saveuser.setPoEmailReceiveList(user.getPoEmailReceiveList());
+
+                        saveuser.setId(user.getId());
+                        saveuser.setUserType(user.getUserType());
+                        saveuser.setIsParticipant(user.getIsParticipant());
+                        saveuser.setHasSCCollaboration(user.getHasSupplyChain());
+                        SupplyChainUserAccess scUserAccess = user.getSupplyChainUserAccess();
+                        if (null != scUserAccess) {
+                            saveuser.setCompanyId(scUserAccess.getCompanyId());
+                            saveuser.setPurchaseOrgId(scUserAccess.getPurchaseOrgId());
+                            saveuser.setSccRole(scUserAccess.getRole());
+                        }
+                        usersList.add(saveuser);
+                    }
+                }
+            }
+        }
+        logger.info("Inside class : " + this.getClass().getName() + " Exiting method : "
+                + Thread.currentThread().getStackTrace()[1].getMethodName());
+        return usersList;
+    }
+
+    public byte[] findListSupplier() throws RSSException {
+
+        final List<String> CSV_RAW_DATA_HEADERS = Arrays.asList(
+                "SSO ID", 					    //0
+                "First Name",					//1
+                "Last Name", 			        //2
+                "Email ID", 			        //3
+                "Status", 			            //4
+                "User Type",                    //5
+                "Last Login", 			        //6
+                "Last User Activity", 			//7
+                "Default Currency",			    //8
+                "Supplier SAP codes");			//9
+        try {
+            File tempFile = File.createTempFile("Supplier_User", "csv");
+            OutputStream outputStream = Files.newOutputStream(tempFile.toPath());
+            CSVUtils.writeLine(outputStream, CSV_RAW_DATA_HEADERS);
+
+            /* Generate Data */
+            userMainRepository.findListSupplier().forEach(norm -> {
+                String[] row = new String[10];
+                row[0] = String.valueOf(norm[0]);
+                row[1] = String.valueOf(norm[1]);
+                row[2] = String.valueOf(norm[2]);
+                row[3] = String.valueOf(norm[3]);
+                row[4] = String.valueOf(norm[4]);
+                row[5] = String.valueOf(norm[5]);
+                row[6] = (Objects.isNull(norm[6])) ? "N/A" : String.valueOf(norm[6]);
+                row[7] = (Objects.isNull(norm[7])) ? "N/A" : UserActivity.valueOf(String.valueOf(norm[7])).getValue();
+                row[8] = String.valueOf(norm[8]);
+                row[9] = String.valueOf(norm[9]);
+
+                try {
+                    CSVUtils.writeLine(outputStream, Arrays.asList(row));
+                } catch (IOException ex) {
+                    logger.error(ex.getMessage(), ex);
+                }
+            });
+            return FileUtil.readAsByteArray(tempFile);
+        } catch (Exception e) {
+            throw new RSSException(e.getMessage());
+        }
+    }
+
+    public byte[] findListSupplierWithFilter(UserFilter param) throws RSSException {
+
+        final List<String> CSV_RAW_DATA_HEADERS = Arrays.asList(
+                "SSO ID", 					    //0
+                "First Name",					//1
+                "Last Name", 			        //2
+                "Email ID", 			        //3
+                "Status", 			            //4
+                "User Type",                    //5
+                "Last Login", 			        //6
+                "Last User Activity", 			//7
+                "Default Currency",			    //8
+                "Supplier SAP codes",           //9
+                "Supplier Name");			    //10
+        try {
+            File tempFile = File.createTempFile("Supplier_User", "csv");
+            OutputStream outputStream = Files.newOutputStream(tempFile.toPath());
+            CSVUtils.writeLine(outputStream, CSV_RAW_DATA_HEADERS);
+
+            /* Generate Data */
+            userMainRepository.findListSupplierFiltered(
+                    toStrNotNull(param.getSsoId()), toStrNotNull(param.getFirstName()), toStrNotNull(param.getLastName()),
+                    toStrNotNull(param.getEmailId()), param.getIsActive(),
+                    "", toStrNotNull(param.getSupplierSapCode())
+            ).forEach(norm -> {
+                String[] row = new String[CSV_RAW_DATA_HEADERS.size()];
+                row[0] = String.valueOf(norm[0]);
+                row[1] = String.valueOf(norm[1]);
+                row[2] = String.valueOf(norm[2]);
+                row[3] = String.valueOf(norm[3]);
+                row[4] = String.valueOf(norm[4]);
+                row[5] = String.valueOf(norm[5]);
+                row[6] = (Objects.isNull(norm[6])) ? "N/A" : String.valueOf(norm[6]);
+                row[7] = (Objects.isNull(norm[7])) ? "N/A" : UserActivity.valueOf(String.valueOf(norm[7])).getValue();
+                row[8] = String.valueOf(norm[8]);
+                row[9] = String.valueOf(norm[9]);
+                row[10] = String.valueOf(norm[10]);
+
+                try {
+                    CSVUtils.writeLine(outputStream, Arrays.asList(row));
+                } catch (IOException ex) {
+                    logger.error(ex.getMessage(), ex);
+                }
+            });
+            return FileUtil.readAsByteArray(tempFile);
+        } catch (Exception e) {
+            throw new RSSException(e.getMessage());
+        }
+    }
+
+    private String toStrNotNull(Object obj) {
+        if(obj == null) {
+            return "";
+        }
+        return obj.toString();
+    }
+
+    private List<ParticipantViewDto> toParticipant(List<UserMain> userMainList) {
+        List<ParticipantViewDto> result = new ArrayList<>();
+        if (CollectionUtils.isEmpty(userMainList)) {
+            return result;
+        }
+        List<Long> userIds = new ArrayList<>();
+        for (UserMain source : userMainList) {
+            userIds.add(source.getId());
+
+            ParticipantViewDto dto = new ParticipantViewDto();
+            dto.setUserId(source.getId());
+            dto.setSsoId(source.getSsoId());
+            dto.setFirstName(source.getFirstName());
+            dto.setLastName(source.getLastName());
+            dto.setEmailId(source.getEmailId());
+            dto.setIsParticipant(source.getIsParticipant());
+            dto.setActive(source.getActive());
+            dto.setCurrency(source.getCurrency());
+            dto.setPoEmailReceiveList(source.getPoEmailReceiveList());
+            dto.setSuppliers(new ArrayList<>());
+            dto.setSccSuppliers(new ArrayList<>());
+            dto.setAppModules(new ArrayList<>());
+            dto.setLastLogin(source.getLastLogin());
+            dto.setLastActivity(Objects.nonNull(source.getLastActivity()) ? source.getLastActivity().getValue() : "N/A");
+            result.add(dto);
+        }
+
+        List<SupplyChainParticipant> sccParticipants = supplyChainParticipantRepository.findByUserIdIn(userIds);
+        if (!CollectionUtils.isEmpty(sccParticipants)) {
+            Map<Long, List<SupplierViewDto>> groupParticipantById =
+                    sccParticipants.stream()
+                            .collect(Collectors.groupingBy(SupplyChainParticipant::getUserId,
+                                    Collectors.mapping(t -> toSccSupplier(t.getSccSupplier()), Collectors.toList())));
+            result.forEach(dto -> {
+                List<SupplierViewDto> supplierViewVOList = groupParticipantById.get(dto.getUserId());
+                if (null != supplierViewVOList) {
+                    dto.setSccSuppliers(supplierViewVOList);
+                    dto.getAppModules().add(AppModule.SCC);
+                }
+            });
+        }
+
+        return result;
+    }
+
+    private Tuple<Query, Query> buildQuerySearchSupplier(UserFilter params) {
+        String select = "SELECT distinct on(us.id, us.email_id) us.* ";
+        String from = "FROM downstream_sourcing.usermain as us ";
+        String join = "LEFT JOIN downstream_sourcing.supply_chain_participant as sscp on us.id = sscp.user_id AND (sscp.delete is distinct from 1) ";
+        join += "LEFT JOIN downstream_sourcing.scc_supplier as sp on sp.id = sscp.supplier_id ";
+        String where = "WHERE us.is_participant IS TRUE AND (us.delete is distinct from 1) ";
+
+        where = appendSsoId(where, params.getSsoId());
+        where = appendFirstName(where, params.getFirstName());
+        where = appendLastName(where, params.getLastName());
+        where = appendActive(where, params.getIsActive());
+        where = appendEmailId(where, params.getEmailId());
+        where = appendSupplierName(where, params.getOrganizations());
+        where = appendSupplierSapCode(where, params.getSupplierSapCode());
+        where = appendUserType(where, params.getUserType());
+
+        String groupBy = " GROUP BY us.id  ";
+        String orderBy = " ORDER BY us.email_id ASC ";
+
+        String subQueryForCount =
+                "SELECT us.id " +
+                        from + join + where + groupBy;
+        String countQuery = "SELECT COUNT(*) FROM (" + subQueryForCount + ") as sub";
+        Query queryCount = entityManager.createNativeQuery(countQuery);
+
+        Query querySelect = entityManager.createNativeQuery(select + from + join + where + groupBy + orderBy, UserMain.class);
+        setParameter(queryCount, querySelect, where, SSO_ID, params.getSsoId());
+        setParameter(queryCount, querySelect, where, FIRST_NAME, params.getFirstName());
+        setParameter(queryCount, querySelect, where, LAST_NAME, params.getLastName());
+        setParameter(queryCount, querySelect, where, EMAIL, params.getEmailId());
+        setParameter(queryCount, querySelect, where, SUPPLIER_NAME, params.getOrganizations());
+        setParameter(queryCount, querySelect, where, SUPPLIER_SAP_CODE, params.getSupplierSapCode());
+        setParameter(queryCount, querySelect, where, USER_TYPE, params.getUserType());
+
+        return new Tuple<>(queryCount, querySelect);
+    }
+
+    private String appendSsoId(String where, String ssoId) {
+        if (StringUtils.isNotBlank(ssoId)) {
+            where += "AND (lower(us.sso_id) like concat('%',:" + SSO_ID + ",'%')) ";
+        }
+        return where;
+    }
+
+    private String appendLastName(String where, String lastName) {
+        if (StringUtils.isNotBlank(lastName)) {
+            where += "AND (lower(us.last_name) like concat('%',:" + LAST_NAME + ",'%')) ";
+        }
+        return where;
+    }
+
+    private String appendFirstName(String where, String firstName) {
+        if (StringUtils.isNotBlank(firstName)) {
+            where += "AND (lower(us.first_name) like concat('%',:" + FIRST_NAME + ",'%')) ";
+        }
+        return where;
+    }
+
+    private String appendActive(String where, boolean active) {
+        if (active) {
+            where += "AND (us.active is distinct from 1) ";
+        } else {
+            where += "AND (us.active = 1) ";
+        }
+        return where;
+    }
+
+    private String appendEmailId(String where, String emailId) {
+        if (StringUtils.isNotBlank(emailId)) {
+            where += "AND (lower(us.email_id) like concat('%',:" + EMAIL + ",'%')) ";
+        }
+        return where;
+    }
+
+
+    private String appendUserType(String where, String userType) {
+        if (StringUtils.isNotBlank(userType)) {
+            where += "AND (lower(us.user_type) like concat('%',:" + USER_TYPE + ",'%')) ";
+        }
+        return where;
+    }
+
+    private String appendSupplierName(String where, String supplierName) {
+        if (StringUtils.isNotBlank(supplierName)) {
+            where += "AND ((lower(sp.supplier_name) like concat('%',:" + SUPPLIER_NAME + ",'%')) " +
+                    "or (lower(sp1.supplier_name) like concat('%',:" + SUPPLIER_NAME + ",'%'))) ";
+        }
+        return where;
+    }
+
+    private String appendSupplierSapCode(String where, String supplierSapCode) {
+        if (StringUtils.isNotBlank(supplierSapCode)) {
+            where += "AND ((lower(sp.supplier_sap_code) like concat('%',:" + SUPPLIER_SAP_CODE + ",'%')) " +
+                    "or (lower(sp1.supplier_sap_code) like concat('%',:" + SUPPLIER_SAP_CODE + ",'%'))) ";
+        }
+        return where;
+    }
+
+    private String appendCompany(String where, String company) {
+        if (StringUtils.isNotBlank(company)) {
+            where += "AND (lower(sc.company_id) like concat('%',:" + SCC_COMPANY + ",'%')) ";
+        }
+        return where;
+    }
+
+    private void setParameter(Query queryCount, Query querySelect, String whereString, String key, Object value) {
+        if (whereString.contains(key)) {
+            if (value instanceof Collection) {
+                queryCount.setParameter(key, value);
+                querySelect.setParameter(key, value);
+            } else {
+                queryCount.setParameter(key, StringUtils.lowerCase(value.toString()).trim());
+                querySelect.setParameter(key, StringUtils.lowerCase(value.toString()).trim());
+            }
+        }
+    }
+
+    private SupplierViewDto toSccSupplier(SccSupplier supplier) {
+        if (supplier == null) {
+            return null;
+        }
+
+        SupplierViewDto vo = new SupplierViewDto();
+        vo.setId(supplier.getId());
+        vo.setSupplierName(supplier.getSupplierName());
+        vo.setSupplierSapCode(supplier.getSupplierSapCode());
+        vo.setCity(supplier.getCity());
+        vo.setContactEmail(supplier.getContactEmail());
+        vo.setContactName(supplier.getContactName());
+        vo.setCountry(supplier.getCountry());
+        vo.setCurrency(supplier.getCurrency());
+        vo.setIncoterm(supplier.getIncoterm());
+        vo.setTermsOfPayment(supplier.getTermsOfPayment());
+        vo.setStreet(supplier.getStreet());
+        vo.setSccFlag(supplier.getSccFlag());
+        return vo;
+    }
+
+    @Transactional
+    public void createParticipant(final ParticipantUserDto dto) throws RSSException {
+        final List<AppModule> appModules = dto.getAppModules();
+        if (CollectionUtils.isEmpty(appModules)) {
+            throw new RSSException("App module is empty.");
+        }
+
+        final UserMain newUser;
+        if (userMainRepository.existsBySsoId(dto.getSsoId())) {
+            newUser = userMainRepository.findBySsoId(dto.getSsoId());
+            if (!Boolean.TRUE.equals(newUser.getIsParticipant())) {
+                throw new RSSException("User already exists as a Buyer");
+            }
+
+            throw new RSSException("The SSO ID exists on Supplier Listing");
+        } else {
+            newUser = new UserMain();
+        }
+        newUser.setSsoId(dto.getSsoId());
+        newUser.setFirstName(dto.getFirstName());
+        newUser.setLastName(dto.getLastName());
+        newUser.setEmailId(dto.getEmailId());
+
+        newUser.setIsParticipant(true);
+        newUser.setActive(dto.getActive());
+        newUser.setDelete(DeleteState.NOTDELETED);
+        newUser.setCreatedBy(dto.getCreatedBy());
+        newUser.setCreatedDate(new Date());
+
+        newUser.setCurrency(dto.getCurrency());
+        newUser.setPoEmailReceiveList(dto.getPoEmailReceiveList());
+
+        final UserMain savedUser = userMainRepository.save(newUser);
+
+        if (null != dto.getSccSupplierIds() && !dto.getSccSupplierIds().isEmpty()) {
+            final List<SccSupplier> sccSuppliers = sccSupplierRepository.findByIdIn(dto.getSccSupplierIds());
+
+            if (null != sccSuppliers && !sccSuppliers.isEmpty()) {
+                final List<SupplyChainParticipant> sccParticipants = new ArrayList<>();
+                sccSuppliers.forEach(supp -> {
+                    if (appModules.contains(AppModule.SCC)) {
+                        final SupplyChainParticipant part = new SupplyChainParticipant();
+                        part.setUsermain(savedUser);
+                        part.setSccSupplier(supp);
+                        part.setUserId(savedUser.getId());
+                        part.setSupplierId(supp.getId());
+                        part.setCreatedBy(dto.getCreatedBy());
+                        part.setCreatedDate(new Date());
+                        part.setActive(EntityState.ACTIVE);
+                        part.setDelete(DeleteState.NOTDELETED);
+                        sccParticipants.add(part);
+                    }
+                });
+                if (!CollectionUtils.isEmpty(sccParticipants)) {
+                    supplyChainParticipantRepository.saveAll(sccParticipants);
+                }
+            }
+        }
+    }
+
+    @Transactional
+    public void update(final ParticipantUserDto dto) throws RSSException {
+        final List<AppModule> appModules = dto.getAppModules();
+        if (CollectionUtils.isEmpty(appModules)) {
+            throw new RSSException("App module is empty.");
+        }
+        if (userMainRepository.existsBySsoId(dto.getSsoId())) {
+            final UserMain currentUser = userMainRepository.findAllUserBySsoId(dto.getSsoId()).get(0);
+            currentUser.setFirstName(dto.getFirstName());
+            currentUser.setLastName(dto.getLastName());
+            currentUser.setEmailId(dto.getEmailId());
+            currentUser.setActive(dto.getActive());
+            currentUser.setUpdatedBy(dto.getUpdatedBy());
+            currentUser.setUpdatedDate(new Date());
+
+            currentUser.setCurrency(dto.getCurrency());
+            currentUser.setPoEmailReceiveList(dto.getPoEmailReceiveList());
+
+            final UserMain updatedUser = userMainRepository.save(currentUser);
+
+            final List<SupplyChainParticipant> currentSCCParticipants = supplyChainParticipantRepository.findByUserId(updatedUser.getId());
+            final Map<Long, SupplyChainParticipant> supplierSCCParticipantMap = new HashMap<>();
+
+            if (null != currentSCCParticipants && !currentSCCParticipants.isEmpty()) {
+                currentSCCParticipants.forEach(part -> {
+                    supplierSCCParticipantMap.put(part.getSupplierId(), part);
+                });
+            }
+
+            if(null != dto.getSccSupplierIds() && !dto.getSccSupplierIds().isEmpty()) {
+                final List<SccSupplier> sccSuppliers = sccSupplierRepository
+                        .findByIdIn(dto.getSccSupplierIds());
+                if (null != sccSuppliers && !sccSuppliers.isEmpty()) {
+                    final List<SupplyChainParticipant> sccParticipants = new ArrayList<>();
+                    sccSuppliers.forEach(supp -> {
+                        // - Add new mapping.
+
+                        if (appModules.contains(AppModule.SCC)) {
+                            // - Add new mapping.
+                            if (!supplierSCCParticipantMap.containsKey(supp.getId())) {
+                                final SupplyChainParticipant part = new SupplyChainParticipant();
+                                part.setUsermain(updatedUser);
+                                part.setUserId(updatedUser.getId());
+                                part.setSccSupplier(supp);
+                                part.setSupplierId(supp.getId());
+                                part.setCreatedBy(dto.getCreatedBy());
+                                part.setCreatedDate(new Date());
+                                part.setUpdatedBy(dto.getCreatedBy());
+                                part.setUpdatedDate(new Date());
+                                part.setActive(updatedUser.getActive());
+                                part.setDelete(DeleteState.NOTDELETED);
+                                sccParticipants.add(part);
+                            } else {
+                                // - Update the existed participant if it is deleted or inactive.
+                                final SupplyChainParticipant existed = supplierSCCParticipantMap.remove(supp.getId());
+                                existed.setUpdatedBy(dto.getCreatedBy());
+                                existed.setUpdatedDate(new Date());
+                                existed.setActive(updatedUser.getActive());
+                                existed.setDelete(DeleteState.NOTDELETED);
+                                sccParticipants.add(existed);
+                            }
+                        }
+                    });
+
+                    final List<SupplyChainParticipant> deletingSCCParticipants = new ArrayList<>(supplierSCCParticipantMap.values());
+
+                    if (!deletingSCCParticipants.isEmpty()) {
+                        deletingSCCParticipants.forEach(del -> {
+                            del.setActive(EntityState.INACTIVE);
+                            del.setDelete(DeleteState.DELETED);
+                            del.setDeletedBy(dto.getUpdatedBy());
+                            del.setDeletedDate(new Date());
+                            sccParticipants.add(del);
+                        });
+                    }
+
+                    if (!CollectionUtils.isEmpty(sccParticipants)) {
+                        supplyChainParticipantRepository.saveAll(sccParticipants);
+                    }
+                }
+            } else {
+                removeAllSccParticipantsOf(updatedUser.getId(), dto.getUpdatedBy());
+            }
+        } else {
+            throw new RSSException("The SSO ID not found.");
+        }
+    }
+
+    private void removeAllSccParticipantsOf(final Long userId, final String actor) {
+        // - Remove all suppliers of this user.
+        final List<SupplyChainParticipant> currentSCCParticipants = supplyChainParticipantRepository.findByUserId(userId);
+        if (null != currentSCCParticipants) {
+            currentSCCParticipants.forEach(part -> {
+                part.setActive(EntityState.INACTIVE);
+                part.setDelete(DeleteState.DELETED);
+                part.setDeletedBy(actor);
+                part.setDeletedDate(new Date());
+            });
+            supplyChainParticipantRepository.saveAll(currentSCCParticipants);
+        }
+    }
+
+    public UserDto viewUserV2(String ssoId) {
+        UserDto viewUser = new UserDto();
+        List<UserMain> UserViews = userMainRepository.findBySsoIdIgnoreCase(ssoId);
+
+        for (UserMain UserView : UserViews) {
+            if (UserView != null) {
+                if(!ssoId.equals(UserView.getSsoId())) {
+                    UserView.setSsoId(ssoId);
+                    userMainRepository.save(UserView);
+                }
+                if (UserView.getDelete() == null) {
+                    viewUser.setFirstName(UserView.getFirstName());
+                    viewUser.setLastName(UserView.getLastName());
+                    viewUser.setEmailId(UserView.getEmailId());
+                    viewUser.setActive(UserView.getActive());
+                    String emailid = UserView.getEmailId();
+                    if (emailid != null) {
+                        int place = emailid.lastIndexOf('@');
+                        String Username = emailid.substring(0, place);
+                        viewUser.setUserName(Username);
+                    }
+                    viewUser.setSsoId(UserView.getSsoId());
+                    viewUser.setId(UserView.getId());
+                    viewUser.setUserType(UserView.getUserType());
+                    viewUser.setIsParticipant(UserView.getIsParticipant());
+                    viewUser.setLastLogin(UserView.getLastLogin());
+                    viewUser.setLastActivity(Objects.nonNull(UserView.getLastActivity()) ? UserView.getLastActivity().getValue() : "N/A");
+                    viewUser.setHasSCCollaboration(UserView.getHasSupplyChain());
+                    SupplyChainUserAccess scUserAccess = UserView.getSupplyChainUserAccess();
+                    if (null != scUserAccess) {
+                        viewUser.setCompanyId(scUserAccess.getCompanyId());
+                        viewUser.setPurchaseOrgId(scUserAccess.getPurchaseOrgId());
+                        viewUser.setSccRole(scUserAccess.getRole());
+
+                        List<SupplyChainUserAccessMapping> supplyChainUserAccessMappingList =
+                                supplyChainUserAccessMappingRepository.findAllBySupplyChainUserAccessId(scUserAccess.getId());
+                        viewUser.setSupplyChainUserAccessMappingList(supplyChainUserAccessMappingList);
+                    }
+
+                    if (UserView.getUserType() != null) {
+                        UserTypeFetchResponse userTypeFetchResponse = sourcingClientCustom.getUserTypeById(UserView.getUserType().trim());
+
+                        if (userTypeFetchResponse != null) {
+                            viewUser.setUserTypeId(userTypeFetchResponse.getId());
+                        }
+                    }
+
+                    viewUser.setDowntimeAnnouncementSetupFlag(UserView.getDowntimeAnnouncementSetupFlag());
+                } else {
+                    if (UserView.getDelete().ordinal() == 0) {
+                        viewUser.setFirstName(UserView.getFirstName());
+                        viewUser.setLastName(UserView.getLastName());
+                        viewUser.setEmailId(UserView.getEmailId());
+                        viewUser.setActive(UserView.getActive());
+                        String emailid = UserView.getEmailId();
+                        if (emailid != null) {
+                            int place = emailid.lastIndexOf('@');
+                            String Username = emailid.substring(0, place);
+                            viewUser.setUserName(Username);
+                        }
+                        viewUser.setSsoId(UserView.getSsoId());
+                        viewUser.setId(UserView.getId());
+                        viewUser.setUserType(UserView.getUserType());
+                        viewUser.setIsParticipant(UserView.getIsParticipant());
+                        viewUser.setHasSCCollaboration(UserView.getHasSupplyChain());
+                        SupplyChainUserAccess scUserAccess = UserView.getSupplyChainUserAccess();
+                        if (null != scUserAccess) {
+                            viewUser.setCompanyId(scUserAccess.getCompanyId());
+                            viewUser.setPurchaseOrgId(scUserAccess.getPurchaseOrgId());
+                            viewUser.setSccRole(scUserAccess.getRole());
+                        }
+                        if (UserView.getUserType() != null) {
+                            UserTypeFetchResponse userTypeFetchResponse = sourcingClientCustom.getUserTypeById(UserView.getUserType().trim());
+                            if (userTypeFetchResponse != null) {
+                                viewUser.setUserTypeId(userTypeFetchResponse.getId());
+                            }
+                        }
+
+                        viewUser.setDowntimeAnnouncementSetupFlag(UserView.getDowntimeAnnouncementSetupFlag());
+                    }
+                }
+            }
+        }
+        UserFilter userFilter = new UserFilter();
+        userFilter.setSsoId(ssoId);
+        userFilter.setIsActive(Boolean.TRUE);
+        userFilter.setPage(0);
+        userFilter.setSize(1);
+        List<ParticipantViewDto> participantViewVOList = searchUserSuppliers(userFilter);
+        if (participantViewVOList != null && !participantViewVOList.isEmpty()) {
+            if(participantViewVOList.getFirst() != null) {
+                if(!participantViewVOList.getFirst().getSccSuppliers().isEmpty())
+                    viewUser.setHasAccessToPO(Boolean.TRUE);
+                if(!participantViewVOList.getFirst().getSuppliers().isEmpty()) {
+                    viewUser.setHasAccessToRFQ(Boolean.TRUE);
+                }
+            }
+        }
+
+        try {
+            Map<String, Boolean> mapAccessScorecard = scorecardClient.getAccess(ssoId);
+            viewUser.setHasAccessToSupplierPerformance(mapAccessScorecard.get("hasAccessToScorecard"));
+
+            Map<String, Boolean> mapAccessForecast = forecastClient.getAccess(ssoId);
+            viewUser.setHasAccessToSupplierRollingForecast(mapAccessForecast.get("hasAccessToForecast"));
+
+            Map<String, Boolean> mapAccessScorecardGA = scorecardClient.getAccessGA(ssoId);
+            viewUser.setHasAccessToSupplierPerformanceGA(mapAccessScorecardGA.get("hasAccessToScorecard"));
+
+            Map<String, Boolean> mapAccessScorecardGSI = scorecardClient.getAccessGSI(ssoId);
+            viewUser.setHasAccessToSupplierPerformanceGSI(mapAccessScorecardGSI.get("hasAccessToScorecard"));
+
+            Map<String, Boolean> mapAccessEcatalogs = ecatalogsClient.getAccess(ssoId);
+            viewUser.setHasAccessToEcatalogs(mapAccessEcatalogs.get("hasAccessToEcatalogs"));
+
+            Map<String, Boolean> mapIndirectSourcing = indirectSourcingClient.getAccess(ssoId);
+            viewUser.setHasAccessToIndirectSourcing(mapIndirectSourcing.get("hasAccessToIndirectSourcing"));
+        } catch (RuntimeException e) {
+            logger.error("unexpected error when determine permission on scorecard and forecast: ", e);
+        }
+
+        return viewUser;
+    }
+
+    public String usersFileUploading(MultipartFile file, UserMain user) throws RSSException {
+        try {
+            File newuserfile = new File("Users.xls");
+            FileOutputStream usersfos = new FileOutputStream(newuserfile);
+            usersfos.write(file.getBytes());
+
+            FileInputStream readexcelFile = new FileInputStream(newuserfile);
+
+            Workbook workbook = new HSSFWorkbook(readexcelFile);
+            Sheet datatypeSheet = workbook.getSheetAt(0);
+            Iterator<Row> iterator = datatypeSheet.iterator();
+            StringBuilder usersso = new StringBuilder();
+            while (iterator.hasNext()) {
+
+                Row currentRow = iterator.next();
+                int row = currentRow.getRowNum();
+
+                if (row > 0) {
+                    UserDto userDto = new UserDto();
+
+                    Cell currentCellSSOId = currentRow.getCell(0);
+                    if (currentCellSSOId != null) {
+                        if (currentCellSSOId.getCellType() == CellType.NUMERIC) {
+                            currentCellSSOId.setCellType(CellType.STRING);
+                            userDto.setSsoId(currentCellSSOId.getStringCellValue());
+                        }
+
+                        Cell currentCellFisrtName = currentRow.getCell(1);
+                        if (currentCellFisrtName != null)
+                            if (currentCellFisrtName.getCellType() == CellType.STRING) {
+                                userDto.setFirstName(currentCellFisrtName.getStringCellValue());
+                            }
+
+                        Cell currentCellLastName = currentRow.getCell(2);
+                        if (currentCellLastName != null)
+                            if (currentCellLastName.getCellType() == CellType.STRING) {
+                                userDto.setLastName(currentCellLastName.getStringCellValue());
+                            }
+
+                        Cell currentCellEmailId = currentRow.getCell(3);
+                        if (currentCellEmailId != null)
+                            if (currentCellEmailId.getCellType() == CellType.STRING) {
+                                userDto.setEmailId(currentCellEmailId.getStringCellValue());
+                            }
+
+                        Cell currentCellUserType = currentRow.getCell(4);
+                        if (currentCellUserType != null)
+                            if (currentCellUserType.getCellType() == CellType.STRING) {
+                                userDto.setUserType(currentCellUserType.getStringCellValue());
+                            }
+
+                        Cell currentCellActive = currentRow.getCell(21);
+                        if (currentCellActive != null) {
+                            if (currentCellActive.getCellType() == CellType.STRING) {
+
+                                if (currentCellActive.getStringCellValue().equalsIgnoreCase("Active")) {
+                                    userDto.setActive(EntityState.ACTIVE);
+                                } else if (currentCellActive.getStringCellValue().equalsIgnoreCase("Inactive")) {
+                                    userDto.setActive(EntityState.INACTIVE);
+                                }
+
+                            }
+                        }
+
+                        userDto.setCreatedDate(user.getCreatedDate());
+                        userDto.setCreatedBy(user.getCreatedBy());
+                        userDto.setUpdatedBy(user.getUpdatedBy());
+                        userDto.setUpdatedDate(user.getUpdatedDate());
+
+                        if (userDto.getSsoId() != null && userDto.getFirstName() != null && userDto.getLastName() != null
+                                && userDto.getEmailId() != null && userDto.getUserType() != null
+                                && userDto.getActive() != null) {
+                            saveUser(userDto);
+                        } else {
+                            usersso.append(userDto.getSsoId() + "\t");
+
+                        }
+
+                    }
+                }
+            }
+            if (!usersso.isEmpty()) {
+                return "User " + usersso.toString() + "details not saved as mandatory field is incomplete or incorrect";
+            } else {
+                return "file is uploaded successfully";
+            }
+        } catch (IOException e) {
+            throw new RSSException("Unable to Write File", e);
+        } catch (Exception e) {
+            throw new RSSException("file is not uploaded successfully", e);
+        }
+
+    }
+
+    public String usersFileXlsxUploading(MultipartFile file, UserMain user) throws RSSException {
+        try {
+            File newuserfile = new File("Users.xlsx");
+            FileOutputStream usersfos = new FileOutputStream(newuserfile);
+            usersfos.write(file.getBytes());
+
+            FileInputStream readexcelFile = new FileInputStream(newuserfile);
+
+            Workbook workbook = new XSSFWorkbook(readexcelFile);
+            Sheet datatypeSheet = workbook.getSheetAt(0);
+            Iterator<Row> iterator = datatypeSheet.iterator();
+            StringBuilder usersso = new StringBuilder();
+            while (iterator.hasNext()) {
+
+                Row currentRow = iterator.next();
+                int row = currentRow.getRowNum();
+
+                if (row > 0) {
+                    UserDto userDto = new UserDto();
+
+                    Cell currentCellSSOId = currentRow.getCell(0);
+                    if (currentCellSSOId != null) {
+                        if (currentCellSSOId.getCellType() == CellType.NUMERIC) {
+                            currentCellSSOId.setCellType(CellType.STRING);
+                            userDto.setSsoId(currentCellSSOId.getStringCellValue());
+                        }
+
+                        Cell currentCellFisrtName = currentRow.getCell(1);
+                        if (currentCellFisrtName != null)
+                            if (currentCellFisrtName.getCellType() == CellType.STRING) {
+                                userDto.setFirstName(currentCellFisrtName.getStringCellValue());
+                            }
+
+                        Cell currentCellLastName = currentRow.getCell(2);
+                        if (currentCellLastName != null)
+                            if (currentCellLastName.getCellType() == CellType.STRING) {
+                                userDto.setLastName(currentCellLastName.getStringCellValue());
+                            }
+
+                        Cell currentCellEmailId = currentRow.getCell(3);
+                        if (currentCellEmailId != null)
+                            if (currentCellEmailId.getCellType() == CellType.STRING) {
+                                userDto.setEmailId(currentCellEmailId.getStringCellValue());
+                            }
+
+                        Cell currentCellUserType = currentRow.getCell(4);
+                        if (currentCellUserType != null)
+                            if (currentCellUserType.getCellType() == CellType.STRING) {
+                                userDto.setUserType(currentCellUserType.getStringCellValue());
+                            }
+
+                        Cell currentCellActive = currentRow.getCell(21);
+                        if (currentCellActive != null) {
+                            if (currentCellActive.getCellType() == CellType.STRING) {
+
+                                if (currentCellActive.getStringCellValue().equalsIgnoreCase("Active")) {
+                                    userDto.setActive(EntityState.ACTIVE);
+                                } else if (currentCellActive.getStringCellValue().equalsIgnoreCase("Inactive")) {
+                                    userDto.setActive(EntityState.INACTIVE);
+                                }
+
+                            }
+                        }
+
+                        userDto.setCreatedDate(user.getCreatedDate());
+                        userDto.setCreatedBy(user.getCreatedBy());
+                        userDto.setUpdatedBy(user.getUpdatedBy());
+                        userDto.setUpdatedDate(user.getUpdatedDate());
+
+                        if (userDto.getSsoId() != null && userDto.getFirstName() != null && userDto.getLastName() != null
+                                && userDto.getEmailId() != null && userDto.getUserType() != null
+                                && userDto.getActive() != null) {
+                            saveUser(userDto);
+                        } else {
+                            usersso.append(userDto.getSsoId()).append("\t");
+                        }
+
+                    }
+                }
+            }
+            if (!usersso.isEmpty()) {
+                return "User " + usersso.toString() + "details not saved as mandatory field is incomplete or incorrect";
+            } else {
+                return "file is uploaded successfully";
+            }
+        } catch (IOException e) {
+            throw new RSSException("Unable to Write File", e);
+        } catch (Exception e) {
+            throw new RSSException("file is not uploaded successfully", e);
+        }
+
+    }
+}
+
+package com.ge.fpt.oscar.downstream.sourcing.repository.user;
+
+import com.ge.fpt.oscar.downstream.sourcing.common.entity.user.UserMain;
+import jakarta.transaction.Transactional;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.jpa.repository.support.JpaRepositoryImplementation;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+
+import java.util.Date;
+import java.util.List;
+import java.util.Optional;
+
+@Repository
+public interface UserMainRepository extends JpaRepositoryImplementation<UserMain, Long> {
+    @Query("select us from UserMain us " +
+            "where us.ssoId = ?1 " +
+            "and (us.delete is null or us.delete = 0) " +
+            "and (us.active is null or us.active = 0)")
+    Optional<UserMain> findActiveBySsoId(String ssoId);
+
+    UserMain findBySsoId(String ssoId);
+
+    @Query(value = "select exists (select id from downstream_sourcing.usermain " +
+            "       where lower(sso_id) = lower(?1) and (delete = 0 or delete is null))", nativeQuery = true)
+    Boolean existsBySsoId(String ssoID);
+
+    List<UserMain> findOneBySsoId(String ssoId);
+
+    List<UserMain> findBySsoIdIgnoreCase(String ssoId);
+
+    List<UserMain> findAllByOrderByEmailId();
+
+    @Query(value = "SELECT us.* FROM downstream_sourcing.usermain AS us " +
+            "INNER JOIN downstream_sourcing.supply_chain_user_access AS scus " +
+            "    ON us.id = scus.user_id " +
+            "INNER JOIN downstream_sourcing.supply_chain_user_access_mapping AS scusm " +
+            "    ON scus.id = scusm.supply_chain_user_access_id " +
+            "WHERE scusm.scc_company_id IN ?1 " +
+            "  AND (us.delete = 0 OR us.delete IS NULL) " +
+            "  AND (scus.delete = 0 OR scus.delete IS NULL) ",
+            nativeQuery = true)
+    List<UserMain> findAllUserByCompanyId(List<Long> companyId);
+
+    @Query(value = "select DISTINCT u.id, ARRAY_TO_STRING(ARRAY_AGG(sc.company_id), ', ') as buyer_company_code " +
+            "		from downstream_sourcing.usermain u " +
+            "			left join downstream_sourcing.supply_chain_user_access scua on u.id = scua.user_id " +
+            "			left join downstream_sourcing.supply_chain_user_access_mapping scuam on scua.id = scuam.supply_chain_user_access_id " +
+            "			left join company.scc_company sc on scuam.scc_company_id = sc.id " +
+            "		where u.id in ?1 group by u.id", nativeQuery = true)
+    List<Object[]> findUserSCCCompanyAccessMapping(@Param("ids") List<Long> ids);
+
+    @Query(value = "select u.sso_id, u.first_name, u.last_name, u.email_id, " +
+            "case when u.active = 0 then 'ACTIVE' else 'INACTIVE' end as status, " +
+            "case when exists (" +
+            "    select 1 from downstream_sourcing.scc_supplier s " +
+            "    left join downstream_sourcing.supply_chain_participant scp on scp.supplier_id = s.id " +
+            "    where scp.user_id = u.id and scp.delete is distinct from 1" +
+            ") then 'SCC' else null end as user_type, " +
+            "to_char(u.last_login, 'yyyy-mm-dd') as last_login, " +
+            "u.last_activity, u.currency, " +
+            "STRING_AGG(s.supplier_sap_code, ', ') as sap " +
+            "from downstream_sourcing.usermain u " +
+            "left join downstream_sourcing.supply_chain_participant scp on scp.user_id = u.id and (scp.delete = 0 or scp.delete is null) " +
+            "left join downstream_sourcing.scc_supplier s on s.id = scp.supplier_id and (scp.delete = 0 or scp.delete is null) " +
+            "where u.is_participant = true " +
+            "group by u.id having count(scp.id) > 0", nativeQuery = true)
+    List<Object[]> findListSupplier();
+
+    @Query(value = "SELECT u.sso_id, u.first_name, u.last_name, u.email_id, " +
+            "           CASE WHEN u.active = 0 THEN 'ACTIVE' ELSE 'INACTIVE' END AS status, " +
+            "           CASE WHEN bool_or(scp.user_id IS NOT NULL) THEN 'SCC' END AS user_type, " +
+            "           to_char(u.last_login, 'YYYY-MM-DD') AS last_login, u.last_activity, u.currency, " +
+            "           STRING_AGG(DISTINCT s.supplier_sap_code, ', ') AS sap, " +
+            "           STRING_AGG(DISTINCT s.supplier_name, ', ') AS sup_name " +
+            "       FROM downstream_sourcing.usermain u " +
+            "           LEFT JOIN downstream_sourcing.supply_chain_participant scp ON scp.user_id = u.id AND (scp.delete = 0 OR scp.delete IS NULL) " +
+            "           LEFT JOIN downstream_sourcing.scc_supplier s ON s.id = scp.supplier_id " +
+            "       WHERE u.is_participant = true AND (:ssoId IS NULL OR :ssoId = '' OR LOWER(u.sso_id) LIKE LOWER(CONCAT('%', :ssoId, '%'))) " +
+            "           AND (:firstName IS NULL OR :firstName = '' OR LOWER(u.first_name) LIKE LOWER(CONCAT('%', :firstName, '%'))) " +
+            "           AND (:lastName IS NULL OR :lastName = '' OR LOWER(u.last_name) LIKE LOWER(CONCAT('%', :lastName, '%'))) " +
+            "           AND (:emailId IS NULL OR :emailId = '' OR LOWER(u.email_id) LIKE LOWER(CONCAT('%', :emailId, '%'))) " +
+            "           AND (:activeStatus IS NULL OR ( CASE WHEN :activeStatus = true  THEN u.active = 0 ELSE u.active = 1 END)) " +
+            "           AND ( (:supplierName IS NULL OR :supplierName = '') " +
+            "           AND (:supplierSap IS NULL OR :supplierSap = '') " +
+            "           OR EXISTS ( SELECT 1 " +
+            "   FROM downstream_sourcing.supply_chain_participant scp2 " +
+            "       JOIN downstream_sourcing.scc_supplier s2 ON s2.id = scp2.supplier_id " +
+            "   WHERE scp2.user_id = u.id AND (scp2.delete = 0 OR scp2.delete IS NULL) " +
+            "       AND ( (:supplierName IS NOT NULL AND :supplierName <> '' " +
+            "       AND LOWER(s2.supplier_name) LIKE LOWER(CONCAT('%', :supplierName, '%'))) OR (:supplierSap IS NOT NULL AND :supplierSap <> '' " +
+            "       AND LOWER(s2.supplier_sap_code) LIKE LOWER(CONCAT('%', :supplierSap, '%'))) ) ) ) " +
+            "   GROUP BY u.id HAVING bool_or(scp.user_id IS NOT NULL);", nativeQuery = true)
+    List<Object[]> findListSupplierFiltered(
+            @Param("ssoId") String ssoId,
+            @Param("firstName") String firstName,
+            @Param("lastName") String lastName,
+            @Param("emailId") String emailId,
+            @Param("activeStatus") boolean activeStatus,
+            @Param("supplierName") String supplierName,
+            @Param("supplierSap") String supplierSapCode
+    );
+
+    @Modifying
+    @Transactional
+    @Query(value = "UPDATE downstream_sourcing.usermain SET last_login = ?1, last_activity = ?2 WHERE sso_id = ?3", nativeQuery = true)
+    void logUserLastActivity(Date lastLogin, String lastActivity, String sso);
+
+    @Query(value = "select * from downstream_sourcing.usermain where sso_id=?1 and (delete = 0 or delete is null)", nativeQuery = true)
+    List<UserMain> findAllUserBySsoId(String ssoID);
+}
