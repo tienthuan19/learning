@@ -1,0 +1,92 @@
+Daily Report - 17/07
+
+Task 1: Setup PostgreSQL local
+Tiến độ: 100%
+- Cài đặt postgresql, pgAdmin.
+- Tạo DB local: spt_dev.
+- Restore file dump.
+- Check các schema: downstream, downstream_sourcing, downstream_report, sourcing.
+Problem: 5 warning liên quan đến schema lov, em đang tìm hiểu thêm
+
+Task 2: Setup source code local
+Tiến độ: 20%
+- Pull source code module PO nhánh release/qa.
+
+Plan 20/7:
+- Hoàn thành cấu hình local.
+- Chạy spt-scc-downstream và downstream-sourcing.
+- Bắt đầu Task 3.
+
+
+Daily Report - 20/07
+
+Task 2: pull code & run app
+Tiến độ: 100%
+- Install IDE, JDK
+- Pull code branch release/qa.
+- Chỉnh sửa config, connect database
+- Build, run downstream-sourcing + spt-scc-downstream
+
+Plan 21/7:
+- Bắt đầu Task 3.
+
+
+Daily Report - 21/7
+Task 3: User Management
+Frontend
+Done:
+- Tìm hiểu User Management từ UI.
+- Xem 2 nhóm user, tìm điểm khác biệt:
++ GE Member (Internal User)
++ Supplier User (Participant User)
+- Check thử api, xem payload của các feature: (User List, Create User, Update User, Delete User)
+- MANAGER_GENERAL có thêm tùy chọn Announcement.
+- MANAGER không có.
+
+Plan 22/07:
+- code Backend.
+- Đọc UserController và UserServiceImpl.
+- Tìm hiểu User Type và Role.
+- Xác định các bang dữ lieu liên quan.
+
+
+Daily Report - 22/07
+Task 3: User Management
+Done
+- Đọc API của User Management trong UserController
+- Mapping payload với các class tương ứng, các validation đối tới request của từng api
+- GE Member và Supplier đi qua các endpoint khác nhau.
+Plan 23/07
+- Tìm hiểu luồng và vẽ lại luồng Create User.
+- Tìm hiểu chi tiết từng validation trước khi lưu dữ lieu
+
+Daily Report - 23-7
+Task 3: User Management
+Done:
+- Đọc code UserServiceImpl
+- Check luồng Create GE Member từ UI => backend
+- Analyst validation
++ Kiểm tra SSO ID đã tồn tại
+
+- API /getUserDetailsBySsoId => lấy thông tin user => auto fill
+- Bảng chính GE member (usermain, supply_chian_user_access)
+
+Outcome:
+- User Management không tạo account mới mà sử dụng SSO ID để lấy thong tin user từ API khác.
+
+Plan 24/7:
+- Tiếp tục vẽ sequence diagram, data flow diagram của create user GE API (frontend => backend)
+
+
+Daily Report - 24/07
+Task 3: User Management
+Done:
+Hoàn thành phân tích GE Member Create User flow.
+autofill thông tin user bằng SSO ID.
+Phân tích User Type, Business Role, Company và Purchase Organization.
+Tìm hiểu Permission Flow và phạm vi truy cập của từng role.
+Hoàn thiện flow chart GE Member Create User.
+Plan 27/07:
+Phân tích Supplier User flow.
+Verify dữ liệu Create/Update User trên DB.
+Hoàn thiện sơ đồ Database và Permission Flow

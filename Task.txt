@@ -1,0 +1,15 @@
+anh có add e vào module PO:
+Github: https://github.apps.gevernova.net/Grid/po-modules, pull code nhánh 'release/qa'
+và Added e vào App trên môi trường QA: https://stage-oscar.ren.apps.gevernova.net/grid
+
+DB dump: em vào Oscar - PR Project and Tender, chỗ 1C e download file dump postgres này về để có data local test
+
+
+Task 1. Setup postgresl local, port 5432, db name: 'spt_dev', user 'postgres', password 'postgres' (user pass tuỳ ý cũng đc), restore đc file dump trên thành công.
+Task 2. pull code po module, nhánh release/qa về, sửa file props .yaml để chạy đc app dưới local, db local. Chạy đc 2 app spt-scc-downstream và downstream-sourcing
+Task 3. Phần user management xử lý trong downstream-sourcing và logic xử lý trong spt-scc-downstream.
+Đọc và hiểu user management: Vọc UI và check dưới code vẽ đc sơ đồ luồng data phần usermanagement (Frontend xử lý data ntn, rồi xuống Backend Service xử lý data đó ntn, rồi lưu vào DB sau đó lấy ra lại ntn).
+Khi nào xong qua bên a phỏng vấn hỏi lại em: Ví dụ a sẽ hỏi, app có mấy role? Khi managers tạo 1 user trên UI thì data records đó đi qua mấy bước, data required user nhập những gì và những gì system tự autocomplete điền vào? Data được validate ntn dưới BE trước khi đưa vô db? và lúc lấy ra lại thì ntn?
+Task 4. Phần authen xử lý ở module downstream-sourcing và spt-scc-downstream như thế nào. Và các câu hỏi tương tự task 3. Vẽ được sơ đồ thì tốt,
+
+Task 5 6 7: sẽ giao bài tập task ở user management và hỏi logic downstream sau.
